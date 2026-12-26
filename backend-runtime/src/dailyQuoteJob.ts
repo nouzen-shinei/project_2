@@ -5,6 +5,12 @@ import { DAILY_QUOTES_LIBRARY } from './dailyQuotesLibrary';
 import { sendExpoMessages, markPushTokensInvalid, ExpoPushMessage, PushTokenRecord } from './pushUtils';
 import { matchesTenantDevice } from './tenantDeviceFilter';
 import { isWebPushConfigured, sanitizeWebPushSubscription, sendWebPushNotification } from './webPush';
+import {
+  buildDailyQuoteHistoryRecord,
+  recordDailyQuoteRun,
+  resolveRunTrigger,
+  shouldRecordDailyQuoteRun,
+} from './dailyQuoteHistory';
 
 export type DailyQuoteTimeOfDay = 'morning' | 'evening' | 'immediate';
 export interface Quote {
@@ -22,6 +28,10 @@ export interface DailyQuoteJobOptions {
   dryRun?: boolean;
   reason?: string;
   tenantId?: string;
+  /** Recorded in run history. Inferred from `reason` when omitted. */
+  trigger?: 'scheduled' | 'manual';
+  /** Who triggered a manual run; recorded in run history. */
+  triggeredBy?: { uid?: string | null; email?: string | null; tokenType?: string | null };
 }
 
 export interface DailyQuoteJobStats {
@@ -320,6 +330,9 @@ export async function runDailyQuoteJob(options: DailyQuoteJobOptions = {}): Prom
     await runningPromise;
   }
 
+  // Wall-clock start for run history (stats.runStartedAt follows `options.now`,
+  // which may be a simulated time).
+  const historyStartedAt = new Date();
   const execution = executeDailyQuoteJob(options);
   runningPromise = execution;
 
@@ -327,10 +340,35 @@ export async function runDailyQuoteJob(options: DailyQuoteJobOptions = {}): Prom
     const stats = await execution;
     lastRunAt = new Date(stats.runCompletedAt);
     lastRunStats = stats;
+    await recordRunHistory(options, historyStartedAt, stats, undefined);
     return stats;
+  } catch (error) {
+    await recordRunHistory(options, historyStartedAt, null, error ?? new Error('daily_quote_job_failed'));
+    throw error;
   } finally {
     runningPromise = null;
   }
+}
+
+async function recordRunHistory(
+  options: DailyQuoteJobOptions,
+  startedAt: Date,
+  stats: DailyQuoteJobStats | null,
+  error: unknown,
+): Promise<void> {
+  const trigger = resolveRunTrigger(options);
+  const record = shouldRecordDailyQuoteRun({
+    trigger,
+    reason: (options.reason ?? '').trim(),
+    attempted: stats?.attemptedDeliveries ?? 0,
+    failed: stats?.failed ?? 0,
+    error,
+  });
+  if (!record) return;
+  // recordDailyQuoteRun swallows its own failures.
+  await recordDailyQuoteRun(
+    buildDailyQuoteHistoryRecord({ stats, options, startedAt, completedAt: new Date(), error }),
+  );
 }
 
 export function getDailyQuoteSchedulerStatus(): DailyQuoteSchedulerStatus {

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useState, type ComponentType } from 'react';
 import clsx from 'clsx';
-import { BarChart3, Building2, CreditCard, GaugeCircle, MessageCircle, MessageSquareDashed, Megaphone, PhoneCall, Server, Settings2, Smartphone, type LucideIcon } from 'lucide-react';
+import { BarChart3, Building2, CreditCard, GaugeCircle, MessageCircle, MessageSquareDashed, Megaphone, PhoneCall, Quote, Server, Settings2, Smartphone, type LucideIcon } from 'lucide-react';
 import { AuthConfigPanel } from './features/settings/AuthConfigPanel';
 import { RuntimeEndpointsPanel } from './features/settings/RuntimeEndpointsPanel';
 import { MaintenanceModePanel } from './features/settings/MaintenanceModePanel';
@@ -28,9 +28,13 @@ const RuntimeMetricsPanel = lazy(async () => {
   const module = await import('./features/metrics/RuntimeMetricsPanel');
   return { default: module.RuntimeMetricsPanel };
 });
+const QuoteHistoryPanel = lazy(async () => {
+  const module = await import('./features/quotes/QuoteHistoryPanel');
+  return { default: module.QuoteHistoryPanel };
+});
 
 type PanelComponent = ComponentType;
-type TabId = 'overview' | 'metrics' | 'queue' | 'broadcasts' | 'telephony' | 'chat' | 'tenants' | 'devices' | 'usage' | 'billing' | 'settings';
+type TabId = 'overview' | 'metrics' | 'queue' | 'broadcasts' | 'quotes' | 'telephony' | 'chat' | 'tenants' | 'devices' | 'usage' | 'billing' | 'settings';
 
 interface TabDefinition {
   id: TabId;
@@ -68,6 +72,13 @@ const TAB_CONFIG: TabDefinition[] = [
     description: 'Global delivery health plus broadcast triggers.',
     icon: Megaphone,
     panels: [NotificationsPanel, NotificationDashboardPanel],
+  },
+  {
+    id: 'quotes',
+    label: 'Quote history',
+    description: 'Every daily quote run with search, filters, sorting, pagination, and CSV export.',
+    icon: Quote,
+    panels: [QuoteHistoryPanel],
   },
   {
     id: 'telephony',
@@ -152,6 +163,7 @@ export default function App() {
       normalized === 'metrics' ||
       normalized === 'queue' ||
       normalized === 'broadcasts' ||
+      normalized === 'quotes' ||
       normalized === 'telephony' ||
       normalized === 'chat' ||
       normalized === 'tenants' ||
@@ -237,7 +249,7 @@ export default function App() {
         </div>
         <div
           className={clsx('page-grid', {
-            'page-grid--single': activeConfig.id === 'billing' || activeConfig.id === 'broadcasts' || activeConfig.id === 'metrics',
+            'page-grid--single': activeConfig.id === 'billing' || activeConfig.id === 'broadcasts' || activeConfig.id === 'quotes' || activeConfig.id === 'metrics',
           })}
         >
           <Suspense fallback={<section className="section-card"><p className="muted">Loading panel…</p></section>}>

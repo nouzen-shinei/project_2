@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -13,6 +13,7 @@ import {
   sendTeamMembershipEvent,
 } from '../../lib/apiClient';
 import { useConfigStore, type ConfigState } from '../../store/configStore';
+import { QUOTE_HISTORY_QUERY_KEY } from '../quotes/quoteHistoryUtils';
 
 const dailySchema = z.object({
   timeOfDay: z.enum(['morning', 'evening', 'immediate', 'auto']).optional(),
@@ -72,6 +73,7 @@ function splitCsv(value?: string) {
 export function NotificationsPanel() {
   const enabled = useConfigStore((state: ConfigState) => Boolean(state.baseUrl));
   const [tenantId, setTenantId] = useState('');
+  const queryClient = useQueryClient();
   const dailyForm = useForm<DailyForm>({ resolver: zodResolver(dailySchema) });
   const birthdayForm = useForm<BirthdayForm>({ resolver: zodResolver(birthdaySchema) });
   const pushForm = useForm<PushForm>({ resolver: zodResolver(pushSchema) });
@@ -112,6 +114,9 @@ export function NotificationsPanel() {
               reason: payload.reason,
               now: payload.now,
             });
+            // The run is now in history; drop cached history pages.
+            void queryClient.invalidateQueries({ queryKey: [QUOTE_HISTORY_QUERY_KEY] });
+            void queryClient.invalidateQueries({ queryKey: ['daily-status'] });
             dailyForm.reset();
           } catch (err: any) {
             alert(err?.message || 'Daily quote trigger failed');

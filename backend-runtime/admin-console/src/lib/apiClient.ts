@@ -459,6 +459,112 @@ export function getDailyQuoteStatus() {
     auth: 'master',
   });
 }
+export type DailyQuoteRunStatus = 'success' | 'partial' | 'failed' | 'no_recipients';
+export type DailyQuoteRunTrigger = 'scheduled' | 'manual';
+export type DailyQuoteHistoryTimeOfDay = 'morning' | 'evening' | 'immediate' | 'auto';
+export type DailyQuoteHistorySortField =
+  | 'startedAt'
+  | 'sent'
+  | 'failed'
+  | 'attempted'
+  | 'successRate'
+  | 'durationMs'
+  | 'author';
+export interface DailyQuoteHistoryEntry {
+  id: string;
+  startedAt: string;
+  completedAt: string | null;
+  durationMs: number | null;
+  status: DailyQuoteRunStatus;
+  trigger: DailyQuoteRunTrigger;
+  reason: string;
+  timeOfDay: DailyQuoteHistoryTimeOfDay;
+  requestedTimeOfDay: DailyQuoteHistoryTimeOfDay;
+  /** null for global (all-tenant) scheduled runs. */
+  tenantId: string | null;
+  dryRun: boolean;
+  simulatedNow: string | null;
+  quote: { text: string | null; author: string | null; category: string | null; source: string | null };
+  counts: { totalUsers: number; totalDevices: number; eligible: number; attempted: number; sent: number; failed: number };
+  successRate: number | null;
+  targetEmailsCount: number;
+  triggeredBy: { uid: string | null; email: string | null; tokenType: string | null } | null;
+  error: string | null;
+}
+export interface DailyQuoteHistoryDetail extends DailyQuoteHistoryEntry {
+  skipped: Record<string, number>;
+  timeOfDayBreakdown: Record<string, { attempted: number; sent: number }>;
+  recipientsSample: Array<{ userEmail: string; deviceId: string; timeOfDay: string; timezone?: string }>;
+}
+export interface DailyQuoteHistoryRequest {
+  days?: number;
+  from?: string;
+  to?: string;
+  search?: string;
+  scope?: 'all' | 'global' | 'tenant';
+  tenantId?: string;
+  statuses?: DailyQuoteRunStatus[];
+  triggers?: DailyQuoteRunTrigger[];
+  timesOfDay?: DailyQuoteHistoryTimeOfDay[];
+  sources?: string[];
+  categories?: string[];
+  dryRun?: 'include' | 'exclude' | 'only';
+  sortBy?: DailyQuoteHistorySortField;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+  /** Skip the backend's short-lived window cache. */
+  refresh?: boolean;
+}
+export interface DailyQuoteHistorySummary {
+  runs: number;
+  attempted: number;
+  sent: number;
+  failed: number;
+  successRate: number | null;
+  failedRuns: number;
+  dryRuns: number;
+  uniqueQuotes: number;
+  averageDurationMs: number | null;
+  lastRunAt: string | null;
+}
+export interface DailyQuoteHistoryResponse {
+  ok: true;
+  entries: DailyQuoteHistoryEntry[];
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+  summary: DailyQuoteHistorySummary;
+  facets: {
+    status: Record<string, number>;
+    trigger: Record<string, number>;
+    timeOfDay: Record<string, number>;
+    source: Record<string, number>;
+    category: Record<string, number>;
+  };
+  window: { from: string; to: string };
+  scanned: number;
+  truncated: boolean;
+  cached: boolean;
+  generatedAt: string;
+}
+export function fetchDailyQuoteHistory(payload: DailyQuoteHistoryRequest = {}, signal?: AbortSignal) {
+  return apiRequest<DailyQuoteHistoryResponse>('/admin/daily-quotes/history', {
+    method: 'POST',
+    body: payload,
+    auth: 'auto',
+    signal,
+  });
+}
+export function fetchDailyQuoteHistoryDetail(id: string, signal?: AbortSignal) {
+  return apiRequest<{ ok: true; entry: DailyQuoteHistoryDetail }>('/admin/daily-quotes/history/detail', {
+    method: 'POST',
+    body: { id },
+    auth: 'auto',
+    signal,
+  });
+}
 
 export interface BillingCatalogPlanVariant {
   id: string;

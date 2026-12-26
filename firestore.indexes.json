@@ -1423,6 +1423,12 @@
   ],
   "fieldOverrides": [
     {
+      "collectionGroup": "dailyQuoteHistory",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
       "collectionGroup": "notices",
       "fieldPath": "content",
       "ttl": false,

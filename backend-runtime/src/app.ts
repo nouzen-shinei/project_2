@@ -56,6 +56,19 @@ import { finalizeReminderQuotaFromHistory } from './lib/reminderQuota';
 import { deriveNoticeIndexFields, normalizeTargetTenantRoles } from './lib/noticeIndexFields';
 import { startBirthdayNotificationScheduler, runBirthdayNotificationJob, BirthdayJobOptions } from './birthdayNotificationJob';
 import { startDailyQuoteScheduler, runDailyQuoteJob, getDailyQuoteSchedulerStatus } from './dailyQuoteJob';
+import {
+  DAILY_QUOTE_HISTORY_SORT_FIELDS,
+  DAILY_QUOTE_HISTORY_TIMES_OF_DAY,
+  DAILY_QUOTE_RUN_STATUSES,
+  DAILY_QUOTE_RUN_TRIGGERS,
+  DailyQuoteHistoryWindowError,
+  MAX_HISTORY_PAGE_SIZE,
+  MAX_HISTORY_WINDOW_DAYS,
+  fetchDailyQuoteHistoryDetail,
+  loadDailyQuoteHistoryWindow,
+  queryDailyQuoteHistory,
+  resolveDailyQuoteHistoryWindow,
+} from './dailyQuoteHistory';
 import { startBillingBackfillScheduler, getBillingBackfillSchedulerStatus } from './billingBackfillJob';
 import { startPlayBillingReconcileScheduler, getPlayBillingReconcileSchedulerStatus } from './playBillingReconcileJob';
 import {
@@ -498,6 +511,37 @@ const dailyQuoteTriggerSchema = z.object({
 const tenantScopedDailyQuoteTriggerSchema = dailyQuoteTriggerSchema.and(
   z.object({ tenantId: z.string().min(1) })
 );
+const dailyQuoteHistoryListSchema = z
+  .object({
+    days: z.number().int().min(1).max(MAX_HISTORY_WINDOW_DAYS).optional(),
+    from: z.string().trim().min(1).max(64).optional(),
+    to: z.string().trim().min(1).max(64).optional(),
+    search: z.string().trim().max(200).optional(),
+    scope: z.enum(['all', 'global', 'tenant']).optional(),
+    tenantId: z.string().trim().min(1).max(128).optional(),
+    statuses: z.array(z.enum(DAILY_QUOTE_RUN_STATUSES)).max(DAILY_QUOTE_RUN_STATUSES.length).optional(),
+    triggers: z.array(z.enum(DAILY_QUOTE_RUN_TRIGGERS)).max(DAILY_QUOTE_RUN_TRIGGERS.length).optional(),
+    timesOfDay: z.array(z.enum(DAILY_QUOTE_HISTORY_TIMES_OF_DAY)).max(DAILY_QUOTE_HISTORY_TIMES_OF_DAY.length).optional(),
+    sources: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+    categories: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+    dryRun: z.enum(['include', 'exclude', 'only']).optional(),
+    sortBy: z.enum(DAILY_QUOTE_HISTORY_SORT_FIELDS).optional(),
+    sortDir: z.enum(['asc', 'desc']).optional(),
+    page: z.number().int().min(1).max(100_000).optional(),
+    pageSize: z.number().int().min(1).max(MAX_HISTORY_PAGE_SIZE).optional(),
+    refresh: z.boolean().optional(),
+  })
+  .strict()
+  .refine((value) => value.scope !== 'tenant' || Boolean(value.tenantId), {
+    message: 'tenantId is required when scope is "tenant"',
+    path: ['tenantId'],
+  });
+const dailyQuoteHistoryDetailSchema = z
+  .object({
+    // Firestore auto IDs; no path separators so the lookup stays in the collection.
+    id: z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  })
+  .strict();
 
 const birthdayTriggerSchema = z.object({
   email: z.string().email().optional(),
@@ -6823,6 +6867,8 @@ export interface CreateAppOptions {
     runTenantInviteInspector?: typeof runTenantInviteInspector;
     runTenantAuditInspector?: typeof runTenantAuditInspector;
     runDailyQuoteJob?: typeof runDailyQuoteJob;
+    loadDailyQuoteHistoryWindow?: typeof loadDailyQuoteHistoryWindow;
+    fetchDailyQuoteHistoryDetail?: typeof fetchDailyQuoteHistoryDetail;
     runBirthdayNotificationJob?: typeof runBirthdayNotificationJob;
     logTenantAuditEvent?: LogTenantAuditEventFn;
     sendSMS?: typeof backendSendSMS;
@@ -7051,6 +7097,8 @@ export function createApp(options: CreateAppOptions = {}){
   const runTenantInviteInspectorImpl = options.overrides?.runTenantInviteInspector ?? runTenantInviteInspector;
   const runTenantAuditInspectorImpl = options.overrides?.runTenantAuditInspector ?? runTenantAuditInspector;
   const runDailyQuoteJobImpl = options.overrides?.runDailyQuoteJob ?? runDailyQuoteJob;
+  const loadDailyQuoteHistoryWindowImpl = options.overrides?.loadDailyQuoteHistoryWindow ?? loadDailyQuoteHistoryWindow;
+  const fetchDailyQuoteHistoryDetailImpl = options.overrides?.fetchDailyQuoteHistoryDetail ?? fetchDailyQuoteHistoryDetail;
   const runBirthdayNotificationJobImpl = options.overrides?.runBirthdayNotificationJob ?? runBirthdayNotificationJob;
   const logTenantAuditEventImpl = options.overrides?.logTenantAuditEvent ?? logTenantAuditEvent;
   const sendSMSImpl = options.overrides?.sendSMS ?? backendSendSMS;
@@ -7205,6 +7253,9 @@ export function createApp(options: CreateAppOptions = {}){
     /^\/chat\/inbox-stream$/,
     /^\/admin\/notifications\/history$/,
     /^\/admin\/notifications\/stats$/,
+    // Operator-only daily quote run history (protected by requireOperatorAuth).
+    /^\/admin\/daily-quotes\/history$/,
+    /^\/admin\/daily-quotes\/history\/detail$/,
     /^\/admin\/settings\/runtime-endpoints$/,
     /^\/admin\/settings\/maintenance$/,
     /^\/admin\/settings\/reminder-channels$/,
@@ -9160,6 +9211,55 @@ export function createApp(options: CreateAppOptions = {}){
     } catch (error) {
       console.error('[notification_stats] lookup failed', error);
       return res.status(500).json({ error: 'notification_stats_failed' });
+    }
+  });
+  // Daily quote run history (operator-only). One bounded, cached date-window
+  // read; filter / sort / paginate run in memory (see dailyQuoteHistory.ts).
+  app.post('/admin/daily-quotes/history', requireOperatorAuth, async (req, res) => {
+    const parsed = dailyQuoteHistoryListSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'validation_failed', issues: parsed.error.issues });
+    }
+    const { days, from, to, refresh, ...query } = parsed.data;
+    let window;
+    try {
+      window = resolveDailyQuoteHistoryWindow({ days, from, to });
+    } catch (error) {
+      return res
+        .status(400)
+        .json({ error: error instanceof DailyQuoteHistoryWindowError ? error.code : 'invalid_window' });
+    }
+    try {
+      const loaded = await loadDailyQuoteHistoryWindowImpl(window, { bypassCache: refresh === true });
+      const result = queryDailyQuoteHistory(loaded.entries, query);
+      return res.json({
+        ok: true,
+        ...result,
+        window: { from: window.from.toISOString(), to: window.to.toISOString() },
+        scanned: loaded.entries.length,
+        truncated: loaded.truncated,
+        cached: loaded.cached,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      console.error('[daily_quote_history] list failed', error);
+      return res.status(500).json({ error: 'daily_quote_history_failed' });
+    }
+  });
+  app.post('/admin/daily-quotes/history/detail', requireOperatorAuth, async (req, res) => {
+    const parsed = dailyQuoteHistoryDetailSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'validation_failed', issues: parsed.error.issues });
+    }
+    try {
+      const entry = await fetchDailyQuoteHistoryDetailImpl(parsed.data.id);
+      if (!entry) {
+        return res.status(404).json({ error: 'daily_quote_run_not_found' });
+      }
+      return res.json({ ok: true, entry });
+    } catch (error) {
+      console.error('[daily_quote_history] detail failed', error);
+      return res.status(500).json({ error: 'daily_quote_history_detail_failed' });
     }
   });
 
@@ -21123,6 +21223,12 @@ export function createApp(options: CreateAppOptions = {}){
         dryRun,
         reason,
         now: overrideNow,
+        trigger: 'manual',
+        triggeredBy: {
+          uid: req.authContext?.uid ?? null,
+          email: req.authContext?.email ?? null,
+          tokenType: req.authContext?.tokenType ?? null,
+        },
       });
 
       const targetEmailsCount = Array.isArray(targetEmails) ? targetEmails.length : 0;

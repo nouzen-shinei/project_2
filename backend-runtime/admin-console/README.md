@@ -7,6 +7,7 @@ Dedicated React/Vite dashboard that surfaces every operational endpoint in `/bac
 - **Diagnostics** – live `/health` heartbeat plus Prometheus `/metrics` viewer with queue depth/failure rate extraction.
 - **WhatsApp queue control** – enqueue fee reminders, custom messages, payment confirmations, and query `/whatsapp/queue/status` jobs.
 - **Notifications** – trigger daily quotes, birthday blasts/test runs, Expo push proxying, and `/notifications/team-membership` events.
+- **Quote history** – every recorded daily quote run (`/admin/daily-quotes/history`): search, filters (date window, scope/tenant, status, trigger, slot, source, category, dry runs), sortable columns, pagination, per-run details, and CSV export. Operator credentials only.
 - **Twilio tools** – send SMS or initiate voice calls via `/twilio/sms` and `/twilio/voice-call`.
 - **Chat operations** – fetch `/chat/delta`, push/edit/delete `/chat/messages`, and connect to `/chat/stream` SSE for realtime monitoring.
 
