@@ -53,6 +53,9 @@ jest.mock('firebase/firestore', () => {
     static fromDate(date: Date) {
       return new MockTimestamp(date);
     }
+    static fromMillis(ms: number) {
+      return new MockTimestamp(new Date(ms));
+    }
     toDate() {
       return this._date;
     }

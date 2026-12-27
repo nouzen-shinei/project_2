@@ -130,6 +130,13 @@ function buildFixtures() {
   };
 }
 
+function assertDeleteAtDaysOut(value, days, label) {
+  // TTL cleanup marker (backend-runtime/src/lib/dataRetention.ts): a Firestore
+  // Timestamp roughly `days` from now.
+  assert.equal(typeof value?.toMillis, 'function', `${label}: deleteAt must be a Timestamp`);
+  const daysOut = (value.toMillis() - Date.now()) / 86_400_000;
+  assert.ok(daysOut > days - 0.01 && daysOut <= days, `${label}: deleteAt is ${daysOut} days out`);
+}
 function createFirestoreStub() {
   const docs = new Map();
   let nextId = 0;
@@ -235,6 +242,7 @@ function createFirestoreStub() {
   }
 
   return {
+    _docs: docs,
     collection(name) {
       return makeCollectionRef(name);
     },
@@ -293,7 +301,7 @@ async function startServer() {
     throw new Error('server address unavailable');
   }
   const base = `http://127.0.0.1:${address.port}`;
-  return { server, base, fixtures };
+  return { server, base, fixtures, db };
 }
 
 describe('usage and billing endpoints', () => {
@@ -380,7 +388,7 @@ describe('usage and billing endpoints', () => {
   });
 
   it('creates billing checkout sessions and audits them', async () => {
-    const { server, base, fixtures } = await startServer();
+    const { server, base, fixtures, db } = await startServer();
     servers.add(server);
 
     const response = await fetch(`${base}/billing/checkout?tenantId=${TENANT_ID}`, {
@@ -406,10 +414,13 @@ describe('usage and billing endpoints', () => {
     assert.match(payload.checkoutUrl, /\?sessionId=/);
     assert.match(payload.checkoutUrl, /tenantId=tenant-usage-billing/);
     assert.equal(fixtures.auditEvents.some((event) => event.action === 'billing_checkout_started'), true);
+    const session = db._docs.get(`billingCheckoutSessions/${payload.sessionId}`);
+    assert.ok(session, 'checkout session stored');
+    assertDeleteAtDaysOut(session.deleteAt, 180, 'checkout session');
   });
 
   it('creates a usage refresh request and audits it', async () => {
-    const { server, base, fixtures } = await startServer();
+    const { server, base, fixtures, db } = await startServer();
     servers.add(server);
 
     const response = await fetch(`${base}/usage/refresh?tenantId=${TENANT_ID}`, {
@@ -428,6 +439,9 @@ describe('usage and billing endpoints', () => {
     assert.ok(typeof payload.requestId === 'string' && payload.requestId.length > 0);
     assert.equal(payload.alreadyQueued, undefined);
     assert.equal(fixtures.auditEvents.some((event) => event.action === 'usage_refresh_requested'), true);
+    const request = db._docs.get(`tenantUsageRefreshRequests/${payload.requestId}`);
+    assert.ok(request, 'refresh request stored');
+    assertDeleteAtDaysOut(request.deleteAt, 30, 'usage refresh request');
   });
 
   it('deduplicates usage refresh requests for the same tenant/month when one is already pending', async () => {

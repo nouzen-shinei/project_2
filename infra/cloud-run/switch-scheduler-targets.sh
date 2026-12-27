@@ -43,6 +43,9 @@ declare -a mappings=(
   "usage-refresh-queue:usage-refresh-job"
   "billing-stale-pending-hourly:billing-stale-pending-job"
   "usage-rollup-nightly:usage-rollup-job"
+  # Create this scheduler first (infra/cloud-scheduler/README.md), or this
+  # update fails.
+  "offline-device-prune-weekly:offline-device-prune-job"
 )
 
 echo "Switching scheduler targets"

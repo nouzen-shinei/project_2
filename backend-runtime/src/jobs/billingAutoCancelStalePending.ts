@@ -1,6 +1,7 @@
 import admin from 'firebase-admin';
 import crypto from 'crypto';
 import { stripUndefinedDeep } from '../lib/stripUndefinedDeep';
+import { TTL_FIELD, deleteAtFor } from '../lib/dataRetention';
 import { cancelRazorpaySubscription } from '../billing/razorpay';
 import { sendTenantBillingEventNotification } from '../billing/billingNotifier';
 
@@ -701,6 +702,7 @@ async function downgradeTenantToFree(options: {
           reasonDescription,
         },
         createdAt: nowIso,
+        [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
       }),
       { merge: false }
     );

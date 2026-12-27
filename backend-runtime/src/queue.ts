@@ -7,6 +7,7 @@ import * as admin from 'firebase-admin';
 import { getFirestore } from './firebaseAdmin';
 import { renderWhatsAppTemplateMessage } from './whatsappTemplateRenderer';
 import { finalizeReminderQuotaFromHistory } from './lib/reminderQuota';
+import { TTL_FIELD, deleteAtFor } from './lib/dataRetention';
 
 function stripUndefinedDeep<T>(value: T): T {
   if (value === undefined || value === null) return value;
@@ -177,6 +178,7 @@ async function run(job: Job) {
               ref,
               stripUndefinedDeep({
                 ...(needsCreatedAt ? { createdAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
+                [TTL_FIELD]: deleteAtFor('reminderHistory'),
                 tenantId: job.tenantId,
                 reminderType: 'whatsapp',
                 status: result.ok ? 'success' : 'failed',
@@ -250,6 +252,7 @@ async function run(job: Job) {
               ref,
               stripUndefinedDeep({
                 ...(needsCreatedAt ? { createdAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
+                [TTL_FIELD]: deleteAtFor('reminderHistory'),
                 tenantId: job.tenantId,
                 reminderType: 'whatsapp',
                 status: ok ? 'success' : 'failed',
@@ -310,6 +313,7 @@ async function run(job: Job) {
             ref,
             stripUndefinedDeep({
               ...(needsCreatedAt ? { createdAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
+              [TTL_FIELD]: deleteAtFor('reminderHistory'),
               tenantId: job.tenantId,
               reminderType: 'whatsapp',
               status: 'failed',

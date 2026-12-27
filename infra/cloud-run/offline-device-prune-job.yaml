@@ -1,0 +1,64 @@
+# Offline-device prune (backend-runtime `npm run device:offline-prune`).
+#
+# Hard-deletes `user_devices/{email}/devices/{deviceId}` docs whose last-seen is
+# older than OFFLINE_DEVICE_PRUNE_MAX_AGE_DAYS. A device that comes back simply
+# re-registers on its next ping. Bans (`device_bans`), unconsumed logout signals
+# and the device audit log are separate collections and are not touched.
+#
+# Scheduled weekly (see infra/cloud-scheduler/README.md). FORCE=1 is required for
+# a recurring schedule: without it the runner treats a completed sweep as done
+# and every later run is a no-op. With FORCE=1 a completed sweep restarts from
+# the beginning, and an interrupted one resumes from its saved cursor.
+#
+# Pinned to the 2026-09-17 build (tag sweep-scale-hardening), which contains
+# dist/jobs/runOfflineDevicePrune.js; checked with a dry run of the -dev job.
+# Any later repin must also be a build from 2026-07-15 or later.
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: offline-device-prune-job
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    spec:
+      taskCount: 1
+      parallelism: 1
+      template:
+        spec:
+          # Needs only Firestore read/delete (roles/datastore.user).
+          serviceAccountName: device-prune-job@tution-app-6c0c3.iam.gserviceaccount.com
+          # The sweep resumes from its persisted cursor, so a failed run is simply
+          # picked up by the next scheduled one.
+          maxRetries: 0
+          timeoutSeconds: 900
+          containers:
+            - image: gcr.io/tution-app-6c0c3/backend-runtime@sha256:d7dd74b4b7dc48b966521baf267f0908ab45c39609d1501709a3ddb98778d7d1
+              command: ["npm"]
+              args: ["run", "device:offline-prune"]
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: "512Mi"
+              env:
+                - name: NODE_ENV
+                  value: production
+                - name: FIREBASE_PROJECT_ID
+                  value: tution-app-6c0c3
+                - name: OFFLINE_DEVICE_PRUNE_ENABLED
+                  value: "1"
+                # "0" performs deletes. Anything else that is not 1/true/yes also
+                # counts as "no", so keep this value exact.
+                - name: OFFLINE_DEVICE_PRUNE_DRY_RUN
+                  value: "0"
+                - name: OFFLINE_DEVICE_PRUNE_FORCE
+                  value: "1"
+                # 90 days rather than the code default of 14: a device record holds
+                # the push token, so pruning a phone whose owner simply did not open
+                # the app for two weeks would stop their notifications.
+                - name: OFFLINE_DEVICE_PRUNE_MAX_AGE_DAYS
+                  value: "90"
+                - name: OFFLINE_DEVICE_PRUNE_BATCH_SIZE
+                  value: "300"
+                - name: OFFLINE_DEVICE_PRUNE_RUNNER_ID
+                  value: cloud-run-offline-device-prune-job

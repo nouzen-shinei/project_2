@@ -58,6 +58,10 @@
     "chatRateLimit": {
       ".read": false,
       ".write": false
+    },
+    "device_notifications": {
+      ".read": false,
+      ".write": false
     }
   }
 }

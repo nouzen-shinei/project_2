@@ -82,6 +82,41 @@ gcloud scheduler jobs create http billing-stale-pending-daily \
   --message-body='{}'
 ```
 
+## Scheduler for the Offline-Device Prune
+Runs `device:offline-prune` (`infra/cloud-run/offline-device-prune-job.yaml`). It deletes device records not seen for 90 days; a returning device re-registers on its next ping. The `-dev` job is a dry run that only records the would-delete count on `deviceMaintenanceJobs/offlineDevicePrune`.
+
+One-time setup of its runtime service account (Firestore access only):
+
+```bash
+gcloud iam service-accounts create device-prune-job \
+  --project=$PROJECT_ID --display-name="Offline device prune job"
+gcloud projects add-iam-policy-binding $PROJECT_ID \
+  --member="serviceAccount:device-prune-job@$PROJECT_ID.iam.gserviceaccount.com" \
+  --role="roles/datastore.user"
+gcloud run jobs replace infra/cloud-run/offline-device-prune-job.yaml \
+  --project=$PROJECT_ID --region=$REGION
+gcloud run jobs add-iam-policy-binding offline-device-prune-job \
+  --project=$PROJECT_ID --region=$REGION \
+  --member="serviceAccount:$SCHEDULER_SA" --role="roles/run.invoker"
+```
+
+Weekly trigger (Sundays 04:00 UTC, 09:30 IST):
+
+```bash
+gcloud scheduler jobs create http offline-device-prune-weekly \
+  --project=$PROJECT_ID --location=$REGION \
+  --schedule="0 4 * * 0" \
+  --http-method=POST \
+  --uri="https://$REGION-run.googleapis.com/apis/run.googleapis.com/v1/namespaces/$PROJECT_ID/jobs/offline-device-prune-job:run" \
+  --oauth-service-account-email=$SCHEDULER_SA \
+  --oauth-token-scope="https://www.googleapis.com/auth/cloud-platform" \
+  --headers="Content-Type=application/json" \
+  --max-retry-attempts=1 --max-retry-duration=3600s \
+  --message-body='{}'
+```
+
+`switch-scheduler-targets.sh` also retargets this scheduler, so create it before running that script.
+
 ## Listing Scheduler Jobs
 
 Some `gcloud scheduler` commands require the location to be specified:

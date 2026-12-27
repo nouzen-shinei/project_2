@@ -18,6 +18,7 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { firestore } from '../config/firebase';
+import { TTL_FIELD, ttlDeleteAt } from '../lib/dataRetention';
 
 export interface AdminNotificationHistoryEntry {
   tenantId?: string;
@@ -96,6 +97,14 @@ class AdminNotificationHistoryService {
     }
     
     if (typeof obj === 'object') {
+      // Only plain objects are maps. A Timestamp (or any other class instance)
+      // must be written as-is: copying its own fields would store a
+      // `{ seconds, nanoseconds }` map, which breaks `sentAt` range queries and
+      // makes the TTL policy ignore `deleteAt`.
+      const proto = Object.getPrototypeOf(obj);
+      if (proto && proto !== Object.prototype) {
+        return obj;
+      }
       const cleaned: any = {};
       for (const [key, value] of Object.entries(obj)) {
         if (value !== undefined) {
@@ -204,6 +213,7 @@ class AdminNotificationHistoryService {
         sentAt: this.validateAndCreateTimestamp(notificationData.sentAt) || now,
         createdAt: now,
         updatedAt: now,
+        [TTL_FIELD]: ttlDeleteAt('adminNotificationHistory'),
       });
       
       logger.debug('💾 Saving notification history:', {

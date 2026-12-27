@@ -107,13 +107,6 @@ interface PendingDelivery {
   dateKey: string;
 }
 
-interface WebQueuedNotificationPlan {
-  deviceId: string;
-  userEmail: string;
-  notificationData: Record<string, unknown>;
-  delivery: PendingDelivery;
-  meta: { timeOfDay: DailyQuoteTimeOfDay; userEmail: string; deviceId: string; timezone: string };
-}
 
 interface WebPushNotificationPlan {
   deviceId: string;
@@ -449,7 +442,6 @@ async function executeDailyQuoteJob(options: DailyQuoteJobOptions): Promise<Dail
 
   let messages: ExpoPushMessage[] = [];
   let expoPendingDeliveries: PendingDelivery[] = [];
-  const webQueuedNotifications: WebQueuedNotificationPlan[] = [];
   const webPushNotifications: WebPushNotificationPlan[] = [];
   let tokenRecords: PushTokenRecord[] = [];
   const tokenRecordByToken = new Map<string, PushTokenRecord>();
@@ -634,6 +626,23 @@ async function executeDailyQuoteJob(options: DailyQuoteJobOptions): Promise<Dail
           continue;
         }
 
+        // Web devices are reachable only through Web Push. (The former
+        // Realtime Database `device_notifications` fallback was never readable
+        // by the client, so its entries were never delivered or removed.)
+        const webPushSubscription = sanitizeWebPushSubscription(deviceData.webPushSubscription);
+        if (!webPushSubscription || !isWebPushConfigured()) {
+          stats.skipped.webDevice += 1;
+          if (debugMatch) {
+            console.log('[daily_quote_job] debug skipped webDevice (no usable web push subscription)', {
+              userEmail,
+              deviceId,
+              hasSubscription: Boolean(webPushSubscription),
+              webPushConfigured: isWebPushConfigured(),
+            });
+          }
+          continue;
+        }
+
         stats.eligibleDevices += 1;
         stats.attemptedDeliveries += 1;
         stats.timeOfDayBreakdown[due.timeOfDay].attempted += 1;
@@ -666,57 +675,18 @@ async function executeDailyQuoteJob(options: DailyQuoteJobOptions): Promise<Dail
           deviceId,
           userEmail,
         };
-        const webPushSubscription = sanitizeWebPushSubscription(deviceData.webPushSubscription);
 
-        if (webPushSubscription && isWebPushConfigured()) {
-          webPushNotifications.push({
-            deviceId,
-            userEmail,
-            subscription: webPushSubscription,
-            payload: {
-              title: 'Daily Quote',
-              body,
-              tag: `daily-quote:${deviceId}:${due.timeOfDay}`,
-              requireInteraction: true,
-              clickUrl: '/(tabs)',
-              data: payloadData,
-            },
-            delivery: {
-              ref: deviceDoc.ref,
-              devicePath,
-              timeOfDay: due.timeOfDay,
-              dateKey: due.dateKey,
-            },
-            meta: { timeOfDay: due.timeOfDay, userEmail, deviceId, timezone },
-          });
-
-          if (debugMatch) {
-            console.log('[daily_quote_job] queued web push daily quote', {
-              userEmail,
-              deviceId,
-              notificationId,
-              timeOfDay: due.timeOfDay,
-              timezone,
-            });
-          }
-
-          continue;
-        }
-
-        webQueuedNotifications.push({
+        webPushNotifications.push({
           deviceId,
           userEmail,
-          notificationData: {
+          subscription: webPushSubscription,
+          payload: {
             title: 'Daily Quote',
             body,
-            data: {
-              ...payloadData,
-            },
-            deviceId,
-            userEmail,
-            timestamp: startedAt.toISOString(),
-            id: notificationId,
-            type: 'daily_quote',
+            tag: `daily-quote:${deviceId}:${due.timeOfDay}`,
+            requireInteraction: true,
+            clickUrl: '/(tabs)',
+            data: payloadData,
           },
           delivery: {
             ref: deviceDoc.ref,
@@ -728,7 +698,7 @@ async function executeDailyQuoteJob(options: DailyQuoteJobOptions): Promise<Dail
         });
 
         if (debugMatch) {
-          console.log('[daily_quote_job] queued web daily quote', {
+          console.log('[daily_quote_job] queued web push daily quote', {
             userEmail,
             deviceId,
             notificationId,
@@ -1000,12 +970,11 @@ async function executeDailyQuoteJob(options: DailyQuoteJobOptions): Promise<Dail
 
   const combinedMeta = [
     ...messageMeta,
-    ...webQueuedNotifications.map(item => item.meta),
     ...webPushNotifications.map(item => item.meta),
   ];
 
-  stats.attemptedDeliveries = messages.length + webQueuedNotifications.length + webPushNotifications.length;
-  stats.eligibleDevices = messages.length + webQueuedNotifications.length + webPushNotifications.length;
+  stats.attemptedDeliveries = messages.length + webPushNotifications.length;
+  stats.eligibleDevices = messages.length + webPushNotifications.length;
   stats.timeOfDayBreakdown = {
     morning: { attempted: 0, sent: 0 },
     evening: { attempted: 0, sent: 0 },
@@ -1050,24 +1019,6 @@ async function executeDailyQuoteJob(options: DailyQuoteJobOptions): Promise<Dail
       stats.timeOfDayBreakdown.morning.sent += stats.timeOfDayBreakdown.morning.attempted;
       stats.timeOfDayBreakdown.evening.sent += stats.timeOfDayBreakdown.evening.attempted;
       stats.timeOfDayBreakdown.immediate.sent += stats.timeOfDayBreakdown.immediate.attempted;
-    }
-  }
-
-  if (webQueuedNotifications.length > 0) {
-    if (dryRun) {
-      stats.sent += webQueuedNotifications.length;
-      successfulPendingDeliveries.push(...webQueuedNotifications.map(item => item.delivery));
-      webQueuedNotifications.forEach(({ meta }) => {
-        stats.timeOfDayBreakdown[meta.timeOfDay].sent += 1;
-      });
-    } else {
-      const webQueueResult = await queueWebDailyQuoteNotifications(webQueuedNotifications);
-      stats.sent += webQueueResult.sent;
-      stats.failed += webQueueResult.failed;
-      successfulPendingDeliveries.push(...webQueueResult.successfulDeliveries);
-      webQueueResult.sentMeta.forEach((meta) => {
-        stats.timeOfDayBreakdown[meta.timeOfDay].sent += 1;
-      });
     }
   }
 
@@ -1152,61 +1103,6 @@ async function commitPendingUpdates(
   await flush();
 }
 
-async function queueWebDailyQuoteNotifications(
-  plans: WebQueuedNotificationPlan[]
-): Promise<{
-  sent: number;
-  failed: number;
-  successfulDeliveries: PendingDelivery[];
-  sentMeta: WebQueuedNotificationPlan['meta'][];
-}> {
-  if (plans.length === 0) {
-    return { sent: 0, failed: 0, successfulDeliveries: [], sentMeta: [] };
-  }
-
-  ensureFirebase();
-
-  let realtimeDb: admin.database.Database;
-  try {
-    realtimeDb = admin.database();
-  } catch (error) {
-    console.warn('[daily_quote_job] realtime database unavailable for web quote delivery', error);
-    return {
-      sent: 0,
-      failed: plans.length,
-      successfulDeliveries: [],
-      sentMeta: [],
-    };
-  }
-
-  let sent = 0;
-  let failed = 0;
-  const successfulDeliveries: PendingDelivery[] = [];
-  const sentMeta: WebQueuedNotificationPlan['meta'][] = [];
-
-  for (const batch of chunkPlans(plans, 25)) {
-    await Promise.all(
-      batch.map(async (plan) => {
-        try {
-          await realtimeDb.ref(`device_notifications/${plan.deviceId}`).push(plan.notificationData);
-          sent += 1;
-          successfulDeliveries.push(plan.delivery);
-          sentMeta.push(plan.meta);
-        } catch (error) {
-          failed += 1;
-          console.warn('[daily_quote_job] failed to queue web daily quote', {
-            userEmail: plan.userEmail,
-            deviceId: plan.deviceId,
-            error: error instanceof Error ? error.message : error,
-          });
-        }
-      })
-    );
-  }
-
-  return { sent, failed, successfulDeliveries, sentMeta };
-}
-
 async function sendWebPushDailyQuoteNotifications(
   plans: WebPushNotificationPlan[]
 ): Promise<{
@@ -1256,15 +1152,6 @@ async function sendWebPushDailyQuoteNotifications(
   }
 
   return { sent, failed, successfulDeliveries, sentMeta };
-}
-
-function chunkPlans<T>(plans: T[], size: number): T[][] {
-  if (size <= 0) return [plans];
-  const chunks: T[][] = [];
-  for (let index = 0; index < plans.length; index += size) {
-    chunks.push(plans.slice(index, index + size));
-  }
-  return chunks;
 }
 
 function createDailyQuoteNotificationId(

@@ -69,6 +69,7 @@ import {
   queryDailyQuoteHistory,
   resolveDailyQuoteHistoryWindow,
 } from './dailyQuoteHistory';
+import { TTL_FIELD, deleteAtFor } from './lib/dataRetention';
 import { startBillingBackfillScheduler, getBillingBackfillSchedulerStatus } from './billingBackfillJob';
 import { startPlayBillingReconcileScheduler, getPlayBillingReconcileSchedulerStatus } from './playBillingReconcileJob';
 import {
@@ -2895,7 +2896,11 @@ async function assertTenantReminderQuotaAvailable(
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
         ...(needsCreatedAt ? { createdAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
       };
-      tx.set(historyRef, stripUndefinedDeep({ ...(historyPayload || {}), ...base }), { merge: true });
+      tx.set(
+        historyRef,
+        stripUndefinedDeep({ ...(historyPayload || {}), ...base, [TTL_FIELD]: deleteAtFor('reminderHistory') }),
+        { merge: true },
+      );
     }
   });
 }
@@ -3167,6 +3172,8 @@ async function reserveTenantReminderQuotaForBatch(
         totalRequested,
         totalRemaining: totalRequested,
         expiresAt,
+        // Physical cleanup (TTL). `expiresAt` above is the 10-minute validity.
+        [TTL_FIELD]: deleteAtFor('reminderReservations'),
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       },
@@ -3295,7 +3302,11 @@ async function consumeTenantReminderReservationToken(
         const coerced = coerceToAdminTimestamp(existingCreatedAt);
         base.createdAt = coerced || admin.firestore.FieldValue.serverTimestamp();
       }
-      tx.set(historyRef, stripUndefinedDeep({ ...(historyPayload || {}), ...base }), { merge: true });
+      tx.set(
+        historyRef,
+        stripUndefinedDeep({ ...(historyPayload || {}), ...base, [TTL_FIELD]: deleteAtFor('reminderHistory') }),
+        { merge: true },
+      );
     }
 
     tx.set(
@@ -6751,8 +6762,9 @@ async function validateJoinCode(
   const usageCap = typeof codeData.usageCap === 'number' ? codeData.usageCap : null;
   const usageCount = typeof codeData.usageCount === 'number' ? codeData.usageCount : 0;
   if (usageCap != null && usageCount >= usageCap) {
+    const revokedAt = new Date().toISOString();
     await codeDoc.ref
-      .update({ status: 'revoked', updatedAt: new Date().toISOString() })
+      .update({ status: 'revoked', updatedAt: revokedAt, [TTL_FIELD]: deleteAtFor('tenantCodes', revokedAt) })
       .catch(() => undefined);
     return { ok: false, error: 'code_limit_reached' };
   }
@@ -7151,7 +7163,9 @@ export function createApp(options: CreateAppOptions = {}){
     options.overrides?.createBillingCheckoutSession ??
     (async (record: BillingCheckoutSessionRecord) => {
       const db = getFirestoreImpl();
-      const sessionRef = await db.collection('billingCheckoutSessions').add(stripUndefinedDeep(record));
+      const sessionRef = await db
+        .collection('billingCheckoutSessions')
+        .add(stripUndefinedDeep({ ...record, [TTL_FIELD]: deleteAtFor('billingCheckoutSessions') }));
       return { sessionId: sessionRef.id };
     });
   const verifyFirebaseIdTokenImpl = options.overrides?.verifyFirebaseIdToken ?? ((token: string) => admin.auth().verifyIdToken(token));
@@ -7490,6 +7504,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: options.targetType ?? 'reminder',
           metadata: options.metadata,
           createdAt: new Date().toISOString(),
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
     } catch (error) {
@@ -7735,6 +7750,9 @@ export function createApp(options: CreateAppOptions = {}){
           createdByUid: authContext.uid,
           createdByEmail: authContext.email || undefined,
           expiresAt: parsed.data.expiresAt || undefined,
+          // TTL cleanup a while after the link expires; links without an
+          // expiry are permanent. (`expiresAt` is a validated ISO datetime.)
+          [TTL_FIELD]: parsed.data.expiresAt ? deleteAtFor('sharedFiles', parsed.data.expiresAt) : undefined,
           revokedAt: undefined,
           revokedByUid: undefined,
           file: {
@@ -7833,6 +7851,9 @@ export function createApp(options: CreateAppOptions = {}){
           createdByUid: authContext.uid,
           createdByEmail: authContext.email || undefined,
           expiresAt: parsed.data.expiresAt || undefined,
+          // TTL cleanup a while after the link expires; links without an
+          // expiry are permanent. (`expiresAt` is a validated ISO datetime.)
+          [TTL_FIELD]: parsed.data.expiresAt ? deleteAtFor('sharedFiles', parsed.data.expiresAt) : undefined,
           revokedAt: undefined,
           revokedByUid: undefined,
           file: {
@@ -9047,6 +9068,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'membership',
           metadata: auditMetadata,
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -9768,6 +9790,7 @@ export function createApp(options: CreateAppOptions = {}){
             note: parsed.data.note,
           },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -10044,6 +10067,7 @@ export function createApp(options: CreateAppOptions = {}){
               : {}),
           },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -10703,6 +10727,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'invite',
           metadata: { outcome: 'accepted', inviteEmail: inviteEmail || undefined },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -10860,6 +10885,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'invite',
           metadata: { outcome: 'rejected', inviteEmail: inviteEmail || undefined },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -10985,7 +11011,8 @@ export function createApp(options: CreateAppOptions = {}){
             tx.delete(docSnap.ref);
           }
         });
-        tx.set(inviteRef, inviteData, { merge: false });
+        // deleteAt stays out of `inviteData`, which is also the API response.
+        tx.set(inviteRef, { ...inviteData, [TTL_FIELD]: deleteAtFor('tenantInvites', expiresAt) }, { merge: false });
       });
 
       await db.collection('tenantAuditLogs').add(
@@ -10998,6 +11025,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'invite',
           metadata: { email: inviteeEmail, role: desiredRole, outcome: 'created' },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -11117,6 +11145,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'invite',
           metadata: { outcome: 'resent' },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -11192,6 +11221,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'invite',
           metadata: { outcome: 'revoked' },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -11365,6 +11395,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'joinRequest',
           metadata: { outcome: 'approved', role: desiredRole },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -11509,6 +11540,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'joinRequest',
           metadata: { outcome: 'rejected' },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -11839,6 +11871,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetId: tenantId,
           targetType: 'tenant',
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -11926,6 +11959,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'tenant',
           metadata: { fields: Object.keys(parsed.data) },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
       const updated = await tenantRef.get();
@@ -12013,6 +12047,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'membership',
           metadata: { previousRole: (membership as any).role, previousStatus: (membership as any).status, reason: wasPendingRequest ? 'request_withdrawn' : 'self_leave' },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -12112,7 +12147,10 @@ export function createApp(options: CreateAppOptions = {}){
         usageCap: typeof parsed.data.usageCap === 'number' ? parsed.data.usageCap : null,
         status: 'active',
       });
-      const codeRef = await db.collection('tenantCodes').add(codeData);
+      // Codes without an expiry get deleteAt only when revoked.
+      const codeRef = await db
+        .collection('tenantCodes')
+        .add(expiresAt ? { ...codeData, [TTL_FIELD]: deleteAtFor('tenantCodes', expiresAt) } : codeData);
       await db.collection('tenantAuditLogs').add(
         stripUndefinedDeep({
           tenantId: tenantAccess.tenantId,
@@ -12123,6 +12161,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'code',
           metadata: { code: (codeData as any).code },
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
       return res.json({ ok: true, code: { id: codeRef.id, ...codeData } });
@@ -12161,7 +12200,10 @@ export function createApp(options: CreateAppOptions = {}){
         return res.status(403).json({ error: 'tenant_mismatch' });
       }
       const nowIso = new Date().toISOString();
-      await codeRef.set({ status: 'revoked', updatedAt: nowIso }, { merge: true });
+      await codeRef.set(
+        { status: 'revoked', updatedAt: nowIso, [TTL_FIELD]: deleteAtFor('tenantCodes', nowIso) },
+        { merge: true },
+      );
       await db.collection('tenantAuditLogs').add(
         stripUndefinedDeep({
           tenantId: tenantAccess.tenantId,
@@ -12171,6 +12213,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetId: codeId,
           targetType: 'code',
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
       return res.json({ ok: true });
@@ -12227,6 +12270,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: parsed.data.targetType,
           metadata: parsed.data.metadata,
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
       return res.json({ ok: true });
@@ -12336,6 +12380,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'membership',
           metadata: auditMetadata,
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -12531,6 +12576,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'membership',
           metadata: auditMetadata,
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -13105,7 +13151,10 @@ export function createApp(options: CreateAppOptions = {}){
           joinCodeUsageCap: typeof codeData.usageCap === 'number' ? codeData.usageCap : null,
           joinCodeUsageCount: typeof codeData.usageCount === 'number' ? codeData.usageCount : 0,
         };
-        joinRequestDocRef = await joinRequestsRef.add(joinRequestPayload);
+        joinRequestDocRef = await joinRequestsRef.add({
+          ...joinRequestPayload,
+          [TTL_FIELD]: deleteAtFor('tenantJoinRequests', requestExpiresAt),
+        });
         joinRequestData = { id: joinRequestDocRef.id, ...joinRequestPayload };
       }
 
@@ -13183,6 +13232,7 @@ export function createApp(options: CreateAppOptions = {}){
           targetType: 'joinRequest',
           metadata: auditMetadata,
           createdAt: nowIso,
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
 
@@ -13294,6 +13344,7 @@ export function createApp(options: CreateAppOptions = {}){
             targetType: 'joinRequest',
             metadata: { outcome: 'approved', role: desiredRole, via: 'reviewer_quick_join', codeId: codeDoc.id },
             createdAt: autoApprovedAt,
+            [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
           }),
         );
 
@@ -14052,6 +14103,7 @@ export function createApp(options: CreateAppOptions = {}){
           ...data,
           ...(createdAtWrite ? { createdAt: createdAtWrite } : {}),
           updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          [TTL_FIELD]: deleteAtFor('reminderHistory'),
         }),
         { merge: true }
       );
@@ -14466,6 +14518,7 @@ export function createApp(options: CreateAppOptions = {}){
                     status: 'pending',
                     metadata: { messageId: jobId, deliveryStatus: 'queued' },
                     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+                    [TTL_FIELD]: deleteAtFor('reminderHistory'),
                   }),
                   { merge: true }
                 );
@@ -15720,6 +15773,7 @@ export function createApp(options: CreateAppOptions = {}){
               .collection('sharedFiles')
               .doc(token)
               .set(
+                // ttl: none. Upload share links have no expiry, so no deleteAt.
                 stripUndefinedDeep({
                   token,
                   tenantId: input.tenantId,
@@ -16518,6 +16572,7 @@ export function createApp(options: CreateAppOptions = {}){
         requestedBy: req.authContext?.uid ?? 'system',
         requestedByEmail: actorEmail ?? null,
         source: (req.headers['x-client-name'] as string) || 'mobile_admin_panel',
+        [TTL_FIELD]: deleteAtFor('usageRefreshRequests'),
       });
 
       void logTenantAuditEventImpl({
@@ -17729,7 +17784,10 @@ export function createApp(options: CreateAppOptions = {}){
         }
 
         await Promise.all([
-          sessionRef.set({ ...record, checkoutUrl }, { merge: false }),
+          sessionRef.set(
+            { ...record, checkoutUrl, [TTL_FIELD]: deleteAtFor('billingCheckoutSessions') },
+            { merge: false },
+          ),
           lockRef.set(
             {
               tenantId: tenantAccess.tenantId,
@@ -17931,7 +17989,11 @@ export function createApp(options: CreateAppOptions = {}){
                 tenantAccess.tenantId
               )}&planId=${planId}`;
 
-        tx.set(sessionRef, { ...record, checkoutUrl }, { merge: false });
+        tx.set(
+          sessionRef,
+          { ...record, checkoutUrl, [TTL_FIELD]: deleteAtFor('billingCheckoutSessions') },
+          { merge: false },
+        );
         tx.set(
           lockRef,
           {

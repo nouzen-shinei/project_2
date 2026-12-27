@@ -1,0 +1,45 @@
+# Dev variant of offline-device-prune-job.yaml. Same project, so it runs as a
+# DRY RUN: it scans and records the would-delete count on
+# deviceMaintenanceJobs/offlineDevicePrune without deleting anything.
+# switch-scheduler-targets.sh points the scheduler at this job in dev mode.
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: offline-device-prune-job-dev
+  annotations:
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    spec:
+      taskCount: 1
+      parallelism: 1
+      template:
+        spec:
+          serviceAccountName: device-prune-job@tution-app-6c0c3.iam.gserviceaccount.com
+          maxRetries: 0
+          timeoutSeconds: 300
+          containers:
+            - image: gcr.io/tution-app-6c0c3/backend-runtime@sha256:d7dd74b4b7dc48b966521baf267f0908ab45c39609d1501709a3ddb98778d7d1
+              command: ["npm"]
+              args: ["run", "device:offline-prune"]
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: "512Mi"
+              env:
+                - name: NODE_ENV
+                  value: production
+                - name: FIREBASE_PROJECT_ID
+                  value: tution-app-6c0c3
+                - name: OFFLINE_DEVICE_PRUNE_ENABLED
+                  value: "1"
+                - name: OFFLINE_DEVICE_PRUNE_DRY_RUN
+                  value: "1"
+                - name: OFFLINE_DEVICE_PRUNE_FORCE
+                  value: "1"
+                - name: OFFLINE_DEVICE_PRUNE_MAX_AGE_DAYS
+                  value: "90"
+                - name: OFFLINE_DEVICE_PRUNE_BATCH_SIZE
+                  value: "300"
+                - name: OFFLINE_DEVICE_PRUNE_RUNNER_ID
+                  value: cloud-run-offline-device-prune-job-dev

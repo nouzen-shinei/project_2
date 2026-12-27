@@ -7,6 +7,7 @@ import { hydrateTenantTemplatePayload } from './tenantTemplateHydrator';
 import * as admin from 'firebase-admin';
 import { getFirestore } from './firebaseAdmin';
 import { finalizeReminderQuotaFromHistory } from './lib/reminderQuota';
+import { TTL_FIELD, deleteAtFor } from './lib/dataRetention';
 
 const connection = { connection: { url: process.env.REDIS_URL! } };
 const queueName = process.env.WHATSAPP_QUEUE_NAME || 'wa-reminders';
@@ -131,6 +132,7 @@ const worker = new Worker(queueName, async job => {
           ref,
           stripUndefinedDeep({
             ...(needsCreatedAt ? { createdAt: admin.firestore.FieldValue.serverTimestamp() } : {}),
+            [TTL_FIELD]: deleteAtFor('reminderHistory'),
             tenantId,
             reminderType: 'whatsapp',
             status: ok ? 'success' : 'failed',

@@ -12,6 +12,13 @@ delete process.env.INTERNAL_API_KEY_BEARER;
 delete process.env.EMAIL_BACKEND_BEARER;
 
 const TEST_TENANT_ID = 'tenant-reminders-suite';
+function assertDeleteAtDaysOut(value, days, label) {
+  // TTL cleanup marker (backend-runtime/src/lib/dataRetention.ts): a Firestore
+  // Timestamp roughly `days` from now.
+  assert.equal(typeof value?.toMillis, 'function', `${label}: deleteAt must be a Timestamp`);
+  const daysOut = (value.toMillis() - Date.now()) / 86_400_000;
+  assert.ok(daysOut > days - 0.01 && daysOut <= days, `${label}: deleteAt is ${daysOut} days out`);
+}
 
 class DocumentSnapshot {
   constructor(id, data) {
@@ -390,6 +397,12 @@ describe('reminders batch send endpoint', () => {
     assert.equal(sendSmsCalls, 1);
     assert.equal(sendVoiceCalls, 1);
     assert.equal(enqueueCustomCalls, 1);
+    // Every history doc the send created carries the 730-day TTL marker.
+    for (const historyId of ['hist-sms-1', 'hist-voice-1', 'hist-wa-1']) {
+      const snap = await firestore.collection('reminderHistory').doc(historyId).get();
+      assert.equal(snap.exists, true, `${historyId} stored`);
+      assertDeleteAtDaysOut((snap.data() || {}).deleteAt, 730, historyId);
+    }
   });
 
   it('skips send when historyId already exists', async () => {
@@ -434,6 +447,7 @@ describe('reminders batch send endpoint', () => {
     const reservation = reservationSnap.data() || {};
     assert.equal(reservation.totalRemaining, 0);
     assert.equal((reservation.remaining || {}).sms, 0);
+    assertDeleteAtDaysOut(reservation.deleteAt, 7, 'reminder reservation');
 
     assert.equal(sendSmsCalls, 1);
   });

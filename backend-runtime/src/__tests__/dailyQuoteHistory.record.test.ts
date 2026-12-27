@@ -19,6 +19,7 @@ jest.mock('node-fetch', () => ({
   },
 }));
 
+import * as admin from 'firebase-admin';
 import { runDailyQuoteJob } from '../dailyQuoteJob';
 import {
   DAILY_QUOTE_HISTORY_COLLECTION,
@@ -135,7 +136,7 @@ describe('runDailyQuoteJob history recording', () => {
     });
     expect(typeof record.quoteText).toBe('string');
     expect(record.startedAt).toBeInstanceOf(Date);
-    expect(record.expireAt).toBeInstanceOf(Date);
+    expect(record.deleteAt).toBeInstanceOf(admin.firestore.Timestamp);
   });
 
   it('records a failed run and still rethrows the job error', async () => {
@@ -204,7 +205,7 @@ describe('record building', () => {
     expect(record.status).toBe('partial');
     expect(record.durationMs).toBe(1500);
     expect((record.recipientsSample as unknown[]).length).toBe(20);
-    expect((record.expireAt as Date).getTime()).toBe(startedAt.getTime() + 30 * DAY_MS);
+    expect((record.deleteAt as admin.firestore.Timestamp).toMillis()).toBe(startedAt.getTime() + 30 * DAY_MS);
   });
 
   it('serializes a stored record back into a detail entry', () => {

@@ -6,6 +6,7 @@ import type { PlanId } from '../lib/planLimits';
 import { getPlanVariantById } from './catalog';
 import { resolvePlanLimitsFromCatalog, toTenantBillingLimitsSnapshot } from '../lib/effectivePlanLimits';
 import { stripUndefinedDeep } from '../lib/stripUndefinedDeep';
+import { TTL_FIELD, deleteAtFor } from '../lib/dataRetention';
 import { sendTenantBillingEventNotification } from './billingNotifier';
 
 export type RazorpayWebhookEvent = {
@@ -388,7 +389,14 @@ async function markWebhookProcessed(db: admin.firestore.Firestore, idKey: string
   if (existing.exists) {
     return { alreadyProcessed: true as const, id, ref };
   }
-  await ref.set(stripUndefinedDeep({ ...record, idKey, createdAt: admin.firestore.FieldValue.serverTimestamp() }));
+  await ref.set(
+    stripUndefinedDeep({
+      ...record,
+      idKey,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      [TTL_FIELD]: deleteAtFor('webhookEvents'),
+    }),
+  );
   return { alreadyProcessed: false as const, id, ref };
 }
 
@@ -488,6 +496,7 @@ export async function handleRazorpayWebhook(options: {
           targetType: 'billing',
           metadata,
           createdAt: new Date().toISOString(),
+          [TTL_FIELD]: deleteAtFor('tenantAuditLogs'),
         })
       );
     } catch {

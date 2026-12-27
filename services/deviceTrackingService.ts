@@ -25,7 +25,6 @@ function getNotificationService(): NotificationServiceType & INotificationServic
   }
   return __notificationService;
 }
-import { getDatabase, ref, push, onValue, remove } from 'firebase/database';
 import { 
   doc, 
   setDoc, 
@@ -44,6 +43,7 @@ import {
   addDoc
 } from 'firebase/firestore';
 import { firestore } from '../config/firebase';
+import { TTL_FIELD, ttlDeleteAt } from '../lib/dataRetention';
 import * as Device from 'expo-device';
 import { Platform, Dimensions } from 'react-native';
 import * as Notifications from 'expo-notifications';
@@ -2847,59 +2847,17 @@ class DeviceTrackingService {
         }
       }
 
-      if (!isDeviceOnline) {
-        logger.debug('Skipping remote web notification fallback: device offline and no web push delivery path succeeded', {
-          deviceId,
-          userEmail,
-          hasWebPushSubscription,
-          tenantId,
-        });
-        return { delivered: false, deliverySource: 'unknown' };
-      }
-
-      // Use Firebase Realtime Database to send notifications to remote web browsers
-      const database = getDatabase();
-      
-      const notificationData = {
-        title: notification.title,
-        body: notification.body,
-        data: {
-          ...(notification.data ?? {}),
-          allowWhenDisabled: true,
-          notificationId:
-            typeof notification.data?.notificationId === 'string' && notification.data.notificationId.trim()
-              ? notification.data.notificationId.trim()
-              : `web:${deviceId}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
-        },
+      // Web Push is the only cross-device web channel. The former Realtime
+      // Database `device_notifications` queue was never readable or writable
+      // under database.rules.json, so it is no longer used.
+      logger.debug('Remote web notification not delivered: no working web push path', {
         deviceId,
         userEmail,
-        timestamp: this.createResolvedTimestamp(),
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 11)}`,
-        type: typeof notification.data?.type === 'string' ? notification.data.type : 'admin_notification'
-      };
-
-      // Store notification in Firebase Realtime Database for the specific device
-      const deviceNotificationsRef = ref(database, `device_notifications/${deviceId}`);
-      await push(deviceNotificationsRef, notificationData);
-
-      logger.debug('Remote web browser notification queued successfully for device:', deviceId);
-      
-      // Log to admin notification history if this is an admin notification
-      if (notification.data?.type === 'admin_notification' && notification.data?.adminEmail) {
-        try {
-          
-          // Find device name for better tracking
-          const devices = await this.getUserDevices(userEmail);
-          const targetDevice = devices.find(d => d.deviceId === deviceId);
-          
-          // This will be logged as part of a bulk operation, but we can track individual device delivery
-          logger.debug('📝 Individual device notification logged for history tracking');
-        } catch (error) {
-          logger.warn('Failed to log individual device notification to history:', error);
-        }
-      }
-      
-      return { delivered: true, deliverySource: 'presence' };
+        hasWebPushSubscription,
+        isDeviceOnline,
+        tenantId,
+      });
+      return { delivered: false, deliverySource: 'unknown' };
     } catch (error) {
       logger.error('Error sending remote web browser notification:', error);
       return { delivered: false, deliverySource: 'unknown' };
@@ -4574,8 +4532,17 @@ class DeviceTrackingService {
       if (signalSnap.exists()) {
         const data = signalSnap.data();
         if (!data.consumed) {
-          // Mark as consumed
-          await updateDoc(signalDoc, { consumed: true, consumedAt: this.createResolvedTimestamp() });
+          // Mark as consumed. Only a consumed signal gets deleteAt (TTL cleanup).
+          const consumedUpdate = { consumed: true, consumedAt: this.createResolvedTimestamp() };
+          try {
+            await updateDoc(signalDoc, { ...consumedUpdate, [TTL_FIELD]: ttlDeleteAt('logoutSignals') });
+          } catch (ttlError) {
+            // Rules that predate deleteAt, or a device clock far enough off to
+            // fail the rule's bounds, reject the update. Consuming the signal
+            // matters more than cleaning it up, so retry without deleteAt.
+            logger.warn('Logout signal consume with deleteAt failed; retrying without it', ttlError);
+            await updateDoc(signalDoc, consumedUpdate);
+          }
           return true;
         }
       }
@@ -4631,7 +4598,8 @@ class DeviceTrackingService {
       const actionsCollection = collection(firestore, 'device_actions');
       await addDoc(actionsCollection, {
         ...action,
-        timestamp: this.createResolvedTimestamp()
+        timestamp: this.createResolvedTimestamp(),
+        [TTL_FIELD]: ttlDeleteAt('deviceActions'),
       });
     } catch (error) {
       logger.error('Failed to log device action:', error);
@@ -5254,27 +5222,6 @@ class DeviceTrackingService {
         });
       }
 
-      // Listen for notifications in Firebase Realtime Database
-      const database = getDatabase();
-      
-      const deviceNotificationsRef = ref(database, `device_notifications/${this.currentDeviceId}`);
-      
-      onValue(deviceNotificationsRef, (snapshot) => {
-        if (snapshot.exists()) {
-          const notifications = snapshot.val();
-          
-          Object.entries(notifications).forEach(([key, notificationData]: [string, any]) => {
-            if (notificationData && typeof notificationData === 'object') {
-              this.displayWebNotification(notificationData);
-              
-              // Remove the notification after displaying it
-              const notificationRef = ref(database, `device_notifications/${this.currentDeviceId}/${key}`);
-              remove(notificationRef).catch(console.error);
-            }
-          });
-        }
-      });
-
       logger.debug('Web notification listener initialized for device:', this.currentDeviceId);
       await this.syncStoredWebPushDiagnostics('listener_init');
       await this.syncCurrentWebPushSubscription('listener_init');
@@ -5283,41 +5230,6 @@ class DeviceTrackingService {
       await this.pushSwDeliveryCredentials();
     } catch (error) {
       logger.error('Error initializing web notification listener:', error);
-    }
-  }
-
-  /**
-   * Display web notification using notification service
-   */
-  private async displayWebNotification(notificationData: {
-    title: string;
-    body: string;
-    data?: any;
-    type?: string;
-    id?: string;
-  }): Promise<void> {
-    try {
-      await getNotificationService().sendLocalNotification({
-        title: notificationData.title,
-        body: notificationData.body,
-        data: {
-          ...(notificationData.data || {}),
-          notificationId:
-            typeof notificationData.data?.notificationId === 'string' && notificationData.data.notificationId.trim()
-              ? notificationData.data.notificationId.trim()
-              : typeof notificationData.id === 'string'
-                ? notificationData.id
-                : undefined,
-          type:
-            typeof notificationData.data?.type === 'string'
-              ? notificationData.data.type
-              : notificationData.type,
-        }
-      });
-
-      logger.debug('Remote web notification displayed:', notificationData.title);
-    } catch (error) {
-      logger.error('Error displaying web notification:', error);
     }
   }
 

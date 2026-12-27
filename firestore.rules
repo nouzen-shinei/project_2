@@ -466,9 +466,22 @@ service cloud.firestore {
         resource == null || resource.data.userEmail == request.auth.token.email
       );
       allow create, delete: if false;
+      // The device may also set `deleteAt` (TTL cleanup), but only on a
+      // CONSUMED signal and only as a timestamp at most 60 days out. An
+      // unconsumed signal must never expire, or a force-logged-out device that
+      // comes back late would stay signed in.
       allow update: if isSignedIn() &&
         resource.data.userEmail == request.auth.token.email &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['consumed', 'consumedAt']);
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['consumed', 'consumedAt', 'deleteAt']) &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['deleteAt']) ||
+          (
+            request.resource.data.consumed == true &&
+            request.resource.data.deleteAt is timestamp &&
+            request.resource.data.deleteAt > request.time &&
+            request.resource.data.deleteAt <= request.time + duration.value(60, 'd')
+          )
+        );
     }
 
     // Device audit log: append-only audit written and read exclusively by the

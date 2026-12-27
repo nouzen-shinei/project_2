@@ -22,6 +22,8 @@ import jwt from 'jsonwebtoken';
 import { initializeApp, applicationDefault, cert, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import { TTL_FIELD, ttlDeleteAt } from './dataRetention.js';
+import { sanitizeForFirestore } from './util/sanitizeForFirestore.js';
 import { secondsUntilEndOfDay } from './util/dayKey.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
@@ -130,23 +132,6 @@ function ensureFirebase(){
   }
 }
 
-function sanitizeForFirestore(value: any): any {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  if (Array.isArray(value)) {
-    return value.map(sanitizeForFirestore).filter((v) => v !== undefined);
-  }
-  if (typeof value === 'object') {
-    const out: Record<string, any> = {};
-    for (const [k, v] of Object.entries(value)) {
-      const cleaned = sanitizeForFirestore(v);
-      if (cleaned !== undefined) out[k] = cleaned;
-    }
-    return out;
-  }
-  return value;
-}
-
 function normalizeMonthIdUtcNow(): string {
   const d = new Date();
   const y = d.getUTCFullYear();
@@ -227,7 +212,11 @@ async function consumeEmailReminderReservationToken(opts: {
       if (!historySnap.exists) {
         base.createdAt = FieldValue.serverTimestamp();
       }
-      tx.set(historyRef, sanitizeForFirestore({ ...(opts.history || {}), ...base }), { merge: true });
+      tx.set(
+        historyRef,
+        sanitizeForFirestore({ ...(opts.history || {}), ...base, [TTL_FIELD]: ttlDeleteAt('reminderHistory') }),
+        { merge: true },
+      );
     }
 
     tx.set(

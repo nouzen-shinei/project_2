@@ -1,6 +1,7 @@
 import * as admin from 'firebase-admin';
 import { ensureFirebase, getFirestore } from './firebaseAdmin';
 import type { DailyQuoteJobOptions, DailyQuoteJobStats } from './dailyQuoteJob';
+import { TTL_FIELD, deleteAtFor, retentionDays } from './lib/dataRetention';
 
 /**
  * Daily quote run history.
@@ -9,6 +10,9 @@ import type { DailyQuoteJobOptions, DailyQuoteJobStats } from './dailyQuoteJob';
  * console or the app) is recorded as one document in `dailyQuoteHistory`. One
  * document per RUN, not per delivery: a run reaches many devices, and the
  * per-device "last quote" state already lives on each device doc.
+ *
+ * Each record carries `deleteAt` for the collection's TTL policy (see
+ * lib/dataRetention.ts; 365 days by default).
  *
  * Reads are operator-only (Admin SDK via backend routes). The Firestore rules'
  * terminal deny-all keeps the collection closed to the client SDK.
@@ -217,16 +221,10 @@ function normalizeRequestedTimeOfDay(value: unknown): DailyQuoteHistoryTimeOfDay
     : 'auto';
 }
 
-export function retentionDays(): number {
-  const parsed = Number(process.env.DAILY_QUOTES_HISTORY_RETENTION_DAYS);
-  if (!Number.isFinite(parsed)) return 365;
-  return Math.min(Math.max(Math.floor(parsed), 7), 3650);
-}
-
 /**
  * Builds the Firestore document for one run. Pure: JS Dates are stored as
- * Firestore Timestamps by the Admin SDK. `expireAt` drives the collection's
- * TTL policy (see firestore.indexes.json fieldOverrides).
+ * Firestore Timestamps by the Admin SDK. `deleteAt` drives the collection's
+ * TTL policy (see lib/dataRetention.ts).
  */
 export function buildDailyQuoteHistoryRecord(params: {
   stats: DailyQuoteJobStats | null;
@@ -240,7 +238,7 @@ export function buildDailyQuoteHistoryRecord(params: {
   const trigger = resolveRunTrigger(options);
   const requestedTimeOfDay = normalizeRequestedTimeOfDay(options.timeOfDay ?? 'auto');
   const tenantId = typeof options.tenantId === 'string' && options.tenantId.trim() ? options.tenantId.trim() : null;
-  const keepDays = params.retentionDays ?? retentionDays();
+  const keepDays = params.retentionDays ?? retentionDays('dailyQuoteHistory');
   const actor = options.triggeredBy;
   const errorMessage = error ? truncate(error instanceof Error ? error.message : String(error), MAX_ERROR_LENGTH) : null;
   return {
@@ -274,7 +272,7 @@ export function buildDailyQuoteHistoryRecord(params: {
     skipped: stats?.skipped ?? {},
     timeOfDayBreakdown: stats?.timeOfDayBreakdown ?? {},
     recipientsSample: Array.isArray(stats?.recipientsSample) ? stats!.recipientsSample.slice(0, 20) : [],
-    expireAt: new Date(startedAt.getTime() + keepDays * DAY_MS),
+    [TTL_FIELD]: deleteAtFor('dailyQuoteHistory', startedAt, keepDays),
   };
 }
 

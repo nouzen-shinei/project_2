@@ -2,6 +2,7 @@ import { logger } from '@/lib/logger';
 import { isPermissionDeniedError } from '@/lib/firestoreErrors';
 import { collection, addDoc, query, where, orderBy, getDocs, doc, updateDoc, Timestamp, limit, startAfter, QueryDocumentSnapshot, DocumentData, getCountFromServer, getDoc } from 'firebase/firestore';
 import { firestore } from '../config/firebase';
+import { TTL_FIELD, ttlDeleteAt } from '../lib/dataRetention';
 
 // Classify a permission-denied on a reminder read by SCOPE:
 //  - A tenant-wide ('all users', userId === null) read that gets denied is an
@@ -164,6 +165,7 @@ class ReminderHistoryService {
         senderName: reminderData.settings?.teacherName,
         createdAt: now,
         updatedAt: now,
+        [TTL_FIELD]: ttlDeleteAt('reminderHistory'),
       });
       const docRef = await addDoc(collection(firestore, this.collectionName), payload);
       
@@ -191,6 +193,7 @@ class ReminderHistoryService {
         // copy teacherName to a top-level senderName for auditing
         senderName: batchData.settings?.teacherName,
         createdAt: now,
+        [TTL_FIELD]: ttlDeleteAt('reminderBatches'),
       });
       const batchRef = await addDoc(collection(firestore, this.batchCollectionName), batchPayload);
 
@@ -209,6 +212,7 @@ class ReminderHistoryService {
           senderName: reminder.settings?.teacherName,
           createdAt: now,
           updatedAt: now,
+          [TTL_FIELD]: ttlDeleteAt('reminderHistory'),
         });
         const reminderRef = await addDoc(collection(firestore, this.collectionName), reminderPayload);
         reminderIds.push(reminderRef.id);

@@ -33,11 +33,15 @@ manifests=(
   # initialising Firebase. Enabling it is a maintainer action. Repin the image
   # digest to a build containing dist/jobs/runStorageOrphanSweep.js first.
   "${SCRIPT_DIR}/storage-orphan-sweep-job.yaml"
+  # Weekly offline-device prune (apply mode; the -dev variant is a dry run).
+  # Needs the device-prune-job service account; see infra/cloud-scheduler/README.md.
+  "${SCRIPT_DIR}/offline-device-prune-job.yaml"
   "${SCRIPT_DIR}/billing-stale-pending-job-dev.yaml"
   "${SCRIPT_DIR}/play-billing-reconcile-job-dev.yaml"
   "${SCRIPT_DIR}/usage-refresh-job-dev.yaml"
   "${SCRIPT_DIR}/usage-rollup-job-dev.yaml"
   "${SCRIPT_DIR}/storage-orphan-sweep-job-dev.yaml"
+  "${SCRIPT_DIR}/offline-device-prune-job-dev.yaml"
 )
 
 echo "Deploying Cloud Run jobs"

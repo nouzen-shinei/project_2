@@ -421,5 +421,54 @@ describe('firestore.rules — device-tracking collection lockdown (Req 16.1/16.2
         }),
       );
     });
+
+    // TTL cleanup (lib/dataRetention.ts): the device may set deleteAt, but only
+    // while consuming, and only as a near-future timestamp.
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const seedUnconsumed = () =>
+      seed((db) =>
+        setDoc(doc(db, `logout_signals/${ALICE.email}_dev-1`), {
+          userEmail: ALICE.email,
+          deviceId: 'dev-1',
+          consumed: false,
+        }),
+      );
+
+    it('ALLOWS setting deleteAt 30 days out while consuming', async () => {
+      await seedUnconsumed();
+      await assertSucceeds(
+        updateDoc(doc(aliceDb(), `logout_signals/${ALICE.email}_dev-1`), {
+          consumed: true,
+          consumedAt: Timestamp.now(),
+          deleteAt: Timestamp.fromMillis(Date.now() + 30 * DAY_MS),
+        }),
+      );
+    });
+
+    it('DENIES deleteAt on a signal that stays unconsumed', async () => {
+      await seedUnconsumed();
+      await assertFails(
+        updateDoc(doc(aliceDb(), `logout_signals/${ALICE.email}_dev-1`), {
+          deleteAt: Timestamp.fromMillis(Date.now() + 30 * DAY_MS),
+        }),
+      );
+    });
+
+    it('DENIES a deleteAt that is not a timestamp, is in the past, or is over 60 days out', async () => {
+      for (const deleteAt of [
+        new Date(Date.now() + 30 * DAY_MS).toISOString(),
+        Timestamp.fromMillis(Date.now() - DAY_MS),
+        Timestamp.fromMillis(Date.now() + 61 * DAY_MS),
+      ]) {
+        await seedUnconsumed();
+        await assertFails(
+          updateDoc(doc(aliceDb(), `logout_signals/${ALICE.email}_dev-1`), {
+            consumed: true,
+            consumedAt: Timestamp.now(),
+            deleteAt,
+          }),
+        );
+      }
+    });
   });
 });

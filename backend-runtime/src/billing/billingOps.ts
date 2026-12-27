@@ -1,5 +1,6 @@
 import * as admin from 'firebase-admin';
 import { stripUndefinedDeep } from '../lib/stripUndefinedDeep';
+import { TTL_FIELD, deleteAtFor } from '../lib/dataRetention';
 
 export type BillingOpsSeverity = 'info' | 'warn' | 'error';
 
@@ -28,6 +29,7 @@ export async function recordBillingOpsEvent(db: admin.firestore.Firestore, event
       ...event,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       createdAtIso: nowIso,
+      [TTL_FIELD]: deleteAtFor('billingOpsEvents'),
     })
   );
 }
